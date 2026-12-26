@@ -157,7 +157,14 @@ try {
       })
     }
 
-    const html = await page.evaluate(() => `<!doctype html>\n${document.documentElement.outerHTML}`)
+    /*
+      O Vite pré-carrega os pedaços de cada página com o endereço completo, e
+      aqui o endereço completo é o deste servidor de passagem. Gravado tal como
+      vem, o telemóvel de quem visita ia procurar os ficheiros a si próprio.
+    */
+    const bruto = await page.evaluate(() => `<!doctype html>\n${document.documentElement.outerHTML}`)
+    const html = bruto.replaceAll(`http://localhost:${PORTA}/`, '/')
+    if (html.includes('localhost')) throw new Error(`${rota}: ficou um endereço local no HTML`)
     if (/opacity:\s*0[;"]/.test(html)) {
       throw new Error(`${rota}: apanhou uma animação a meio (opacity: 0 no HTML)`)
     }
