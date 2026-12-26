@@ -1,0 +1,1 @@
+import{n}from"./site-Crmro6yF.js";var t=n=>n.endsWith(`/`)?n:`${n}/`;function e(e){return{"@context":`https://schema.org`,"@type":`BreadcrumbList`,itemListElement:e.map((e,r)=>({"@type":`ListItem`,position:r+1,name:e.nome,item:`${n}${t(e.caminho)}`}))}}export{e as t};
