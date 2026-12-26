@@ -66,7 +66,7 @@ export default function Telemovel({
         fundo preto e ficava a flutuar sem peso nenhum.
       */}
       <div
-        className="absolute -inset-8 rounded-[3rem] blur-2xl opacity-60"
+        className="absolute -inset-x-4 -inset-y-8 sm:-inset-8 rounded-[3rem] blur-2xl opacity-60"
         style={{
           background:
             'radial-gradient(60% 50% at 50% 30%, rgba(252,255,240,0.09), rgba(252,255,240,0) 70%)',

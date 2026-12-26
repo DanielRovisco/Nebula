@@ -2,6 +2,8 @@ import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import Picture from '../lib/Picture'
+import { useDeslizar } from '../lib/useDeslizar'
+import { useDialogo } from '../lib/useDialogo'
 import { useT } from '../lib/i18n'
 import type { PortfolioItem } from '../lib/site-content/useSiteContent'
 
@@ -23,6 +25,8 @@ interface Props {
  */
 export default function Lightbox({ item, index, total, onClose, onPrev, onNext }: Props) {
   const t = useT()
+  const janela = useDialogo<HTMLDivElement>(true)
+  const deslizar = useDeslizar(onPrev, onNext)
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -48,7 +52,10 @@ export default function Lightbox({ item, index, total, onClose, onPrev, onNext }
   // um contexto de empilhamento e o z-index deixava de valer contra a barra.
   return createPortal(
     <div
-      className="fixed inset-0 z-[150] bg-eerie flex flex-col"
+      ref={janela}
+      tabIndex={-1}
+      {...deslizar}
+      className="fixed inset-0 z-[150] bg-eerie flex flex-col outline-none"
       role="dialog"
       aria-modal="true"
       aria-label={item.alt}

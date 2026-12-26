@@ -305,3 +305,86 @@ select '32. apagar o evento apaga as fotografias: ' ||
 
 delete from events where slug='casamento-outro';
 delete from print_galleries where slug='mostra-outra';
+
+-- ═══ O cadeado de fora ═══════════════════════════════════════════════════════
+
+select '33. anon nao tem permissao em nenhuma tabela privada: ' ||
+  case when not exists (
+    select 1 from unnest(array['admins','galleries','photos','access_attempts','gallery_events',
+      'gallery_favorites','events','event_media','print_galleries','print_photos','print_numeros',
+      'galleries_admin','fotos_por_galeria']) t
+     where has_table_privilege('anon', t, 'select')
+        or has_table_privilege('anon', t, 'insert')
+        or has_table_privilege('anon', t, 'update')
+        or has_table_privilege('anon', t, 'delete'))
+       then 'SIM' else 'NAO' end;
+
+-- Qualquer função nova com `security definer` que se esqueça do `anon` aparece aqui.
+select '34. anon nao executa nenhuma funcao com poderes: ' ||
+  case when not exists (
+    select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public' and p.prosecdef
+       and p.prorettype <> 'trigger'::regtype
+       and has_function_privilege('anon', p.oid, 'execute'))
+       then 'SIM' else 'NAO' end;
+
+select '35. o site publico continua a ler o que e publico: ' ||
+  case when (select bool_and(has_table_privilege('anon', t, 'select'))
+    from unnest(array['site_photos','site_categories','site_testimonials',
+                      'site_service_covers','site_stories','site_story_blocks']) t)
+       then 'SIM' else 'NAO' end;
+
+-- O mesmo ficheiro nao pode ter dois donos.
+insert into events (slug, couple_name, event_date, upload_window_ends_at, owner_id)
+values ('casamento-chaves','Chaves', current_date, now() + interval '1 hour',
+        '11111111-1111-1111-1111-111111111111');
+insert into event_media (event_id, kind, storage_key, size_bytes, uploader_key)
+select id, 'foto', 'eventos/k/1.jpg', 10, 'dona' from events where slug='casamento-chaves';
+do $$
+begin
+  insert into event_media (event_id, kind, storage_key, size_bytes, uploader_key)
+  select id, 'foto', 'eventos/k/1.jpg', 10, 'intruso' from events where slug='casamento-chaves';
+  raise notice 'FALHOU: o mesmo ficheiro entrou com outro dono';
+exception when unique_violation then null;
+end $$;
+select '36. um ficheiro so tem um dono: ' ||
+  case when (select count(*) from event_media where storage_key='eventos/k/1.jpg') = 1
+       then 'SIM' else 'NAO' end;
+delete from events where slug='casamento-chaves';
+
+-- ═══ Ordem e contagem das galerias ═══════════════════════════════════════════
+
+delete from galleries where slug in ('ordem-teste','ordem-outra');
+insert into galleries (slug, title, password_hash) values
+  ('ordem-teste','Ordem','x'), ('ordem-outra','Outra','x');
+insert into photos (gallery_id, storage_path, file_name, sort_order)
+select id, 'o/' || n, 'f' || n, n from galleries, generate_series(0, 1199) n where slug='ordem-teste';
+insert into photos (gallery_id, storage_path, file_name, sort_order)
+select id, 'p/0', 'alheia', 7 from galleries where slug='ordem-outra';
+
+set role authenticated;
+select '37. a contagem passa das mil: ' ||
+  case when (select quantas from fotos_por_galeria f join galleries g on g.id=f.gallery_id
+             where g.slug='ordem-teste') = 1200 then 'SIM' else 'NAO' end;
+-- Do fim para o princípio, com uma fotografia de outra galeria metida pelo meio.
+select '38. ordenar muda as mil e duzentas: ' ||
+  case when ordenar_fotos((select id from galleries where slug='ordem-teste'),
+    (select array_agg(id order by sort_order desc) from photos
+      where gallery_id = (select id from galleries where slug='ordem-teste'))
+    || (select id from photos where storage_path='p/0')) = 1200 then 'SIM' else 'NAO' end;
+select '39. a primeira passou a ultima e a alheia nao mexeu: ' ||
+  case when (select sort_order from photos where storage_path='o/0') = 1199
+        and (select sort_order from photos where storage_path='o/1199') = 0
+        and (select sort_order from photos where storage_path='p/0') = 7
+       then 'SIM' else 'NAO' end;
+
+-- Uma conta que nao e admin nao ordena nem conta nada.
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select '40. quem nao e admin nao conta nem ordena: ' ||
+  case when (select count(*) from fotos_por_galeria) = 0
+        and ordenar_fotos('00000000-0000-0000-0000-000000000000', array[]::uuid[]) = 0
+        and (select is_admin()) = false
+       then 'SIM' else 'NAO' end;
+reset role;
+set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+delete from galleries where slug in ('ordem-teste','ordem-outra');

@@ -6,6 +6,7 @@
  * ela não sabe fazer é uma coisa que não pode correr mal em cima de uma mesa a
  * meio de um casamento.
  */
+import { prazo } from '../prazo'
 import { anonKey, functionsUrl } from '../gallery/config'
 
 export interface FotoPublica {
@@ -54,7 +55,7 @@ export async function lerMostra(slug: string, depois?: number | null): Promise<P
         pendurado numa ligação meio aberta deixava a página a girar para
         sempre, que é a única coisa que não se pode dar ao luxo aqui.
       */
-      signal: AbortSignal.timeout(20000),
+      signal: prazo(20000),
     })
   } catch {
     throw new ErroMostra('sem_rede', 0)

@@ -21,7 +21,7 @@
 // vale é o que se confirma aqui.
 
 import { createClient } from 'jsr:@supabase/supabase-js@2'
-import { cors, json, presign } from '../_shared/r2.ts'
+import { cors, deleteObjects, json, objectSize, presign } from '../_shared/r2.ts'
 
 const UPLOAD_TTL = 60 * 30 // 30 min: em rede de quinta, um vídeo demora
 
@@ -32,6 +32,18 @@ const admin = () =>
 
 /** Limpa o nome do ficheiro para ele não escapar da pasta do evento. */
 const seguro = (nome: string) => nome.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120)
+
+/** Um inteiro positivo, ou nulo. O que vem do browser pode ser qualquer coisa. */
+const inteiro = (v: unknown): number | null => {
+  const n = Math.round(Number(v))
+  return Number.isSafeInteger(n) && n > 0 ? n : null
+}
+
+/** Uma data que se lê, ou nulo. */
+const instante = (v: unknown): string | null => {
+  const d = new Date(String(v ?? ''))
+  return v && !Number.isNaN(d.getTime()) ? d.toISOString() : null
+}
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
@@ -79,7 +91,7 @@ Deno.serve(async (req) => {
     const contentType = String(body.contentType ?? 'application/octet-stream')
     const fileName = seguro(String(body.fileName ?? 'ficheiro'))
 
-    if (!sizeBytes || sizeBytes <= 0) return json({ error: 'tamanho_invalido' }, 400)
+    if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) return json({ error: 'tamanho_invalido' }, 400)
     if (sizeBytes > Number(evento.max_file_bytes)) {
       return json({ error: 'ficheiro_grande', maxFileBytes: evento.max_file_bytes }, 413)
     }
@@ -113,17 +125,58 @@ Deno.serve(async (req) => {
     const contentType = String(body.contentType ?? '')
     const clientId = body.clientId ? String(body.clientId).slice(0, 80) : null
 
+    /*
+      A miniatura leva a mesma regra que o ficheiro, e mais uma: não pode ser o
+      ficheiro de ninguém. Esta chave acaba assinada para quem vê a galeria e
+      apagada quando os noivos esvaziam o lixo; aceitá-la tal como vinha era
+      deixar um convidado apontá-la para qualquer objecto do bucket.
+
+      Uma miniatura que não passa é ignorada: a fotografia entra na mesma.
+    */
+    let thumbKey = body.thumbKey ? String(body.thumbKey) : null
+    if (thumbKey && (thumbKey === key || !thumbKey.startsWith(`eventos/${evento.id}/`))) thumbKey = null
+    if (thumbKey) {
+      const [original, miniatura] = await Promise.all([
+        sb.from('event_media').select('client_id').eq('storage_key', thumbKey).limit(1),
+        sb.from('event_media').select('client_id').eq('thumb_key', thumbKey).limit(1),
+      ])
+      if (original.error || miniatura.error || original.data.length || miniatura.data.length) {
+        thumbKey = null
+      }
+    }
+
+    // E o ficheiro não pode ser a miniatura de outra fotografia, pela mesma razão.
+    const { data: jaMiniatura } = await sb
+      .from('event_media').select('id').eq('thumb_key', key).limit(1)
+    if (jaMiniatura?.length) return json({ error: 'chave_invalida' }, 400)
+
+    /*
+      O tamanho pergunta-se ao R2. O que o browser declara serve só para quando
+      o R2 não responde: sem isto, bastava dizer "um byte" para o tecto do
+      evento nunca ser atingido.
+    */
+    const real = await objectSize(key)
+    const bytes = real ?? inteiro(body.sizeBytes)
+    if (!bytes) return json({ error: 'tamanho_invalido' }, 400)
+    if (bytes > Number(evento.max_file_bytes)) {
+      // Só se apaga o que ainda não é de ninguém.
+      const { data: dono, error: erroDono } = await sb
+        .from('event_media').select('id').eq('storage_key', key).limit(1)
+      if (real && !erroDono && !dono.length) await deleteObjects([key])
+      return json({ error: 'ficheiro_grande', maxFileBytes: evento.max_file_bytes }, 413)
+    }
+
     const { data: linha, error } = await sb.from('event_media').insert({
       event_id: evento.id,
       kind: contentType.startsWith('video/') ? 'video' : 'foto',
       storage_key: key,
       original_name: body.fileName ? String(body.fileName).slice(0, 200) : null,
-      thumb_key: body.thumbKey ? String(body.thumbKey) : null,
+      thumb_key: thumbKey,
       content_type: contentType || null,
-      size_bytes: Number(body.sizeBytes ?? 0),
-      width: body.width ? Number(body.width) : null,
-      height: body.height ? Number(body.height) : null,
-      taken_at: body.takenAt ? String(body.takenAt) : null,
+      size_bytes: bytes,
+      width: inteiro(body.width),
+      height: inteiro(body.height),
+      taken_at: instante(body.takenAt),
       uploaded_by_name: body.name ? String(body.name).slice(0, 60) : null,
       // É por esta chave que o convidado consegue apagar o que enviou, e só o
       // que enviou. Vem do browser dele e não identifica ninguém.
@@ -148,6 +201,8 @@ Deno.serve(async (req) => {
         .maybeSingle()
       if (jaLa) return json({ ok: true, id: jaLa.id, repetido: true })
     }
+    // A mesma chave com outro envio: o ficheiro já é de outra pessoa.
+    if (error && error.code === '23505') return json({ error: 'chave_invalida' }, 400)
     if (error) return json({ error: 'server_error' }, 500)
 
     // O id volta para o browser do convidado, que o guarda. É o que lhe permite

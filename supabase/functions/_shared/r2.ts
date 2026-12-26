@@ -101,7 +101,22 @@ export function presignDownload(
   })
 }
 
-/** Apaga objetos. Erros por objeto não travam os restantes. */
+/**
+ * O tamanho de um objeto, perguntado ao R2. Nulo quando não se consegue saber.
+ *
+ * Serve para não acreditar no tamanho que o browser diz ter enviado.
+ */
+export async function objectSize(key: string, kind: BucketKind = 'private'): Promise<number | null> {
+  try {
+    const res = await client.fetch(objectUrl(key, kind), { method: 'HEAD' })
+    if (!res.ok) return null
+    const n = Number(res.headers.get('content-length'))
+    return Number.isFinite(n) && n > 0 ? n : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * Apaga objetos, cinquenta de cada vez.
  *

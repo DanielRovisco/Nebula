@@ -4,7 +4,9 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { ChevronLeft, ChevronRight, Download, Heart, Package, Pause, Play, X } from 'lucide-react'
 import Seo from '../lib/Seo'
 import { linhasJustificadas } from '../lib/linhasJustificadas'
-import { loadSession, clearSession } from '../lib/gallery/session'
+import { loadSession, clearSession, lerSegredo } from '../lib/gallery/session'
+import { useDialogo } from '../lib/useDialogo'
+import { useDeslizar } from '../lib/useDeslizar'
 import { ROUTES } from '../lib/i18n/routes'
 import {
   downloadAll, downloadLeve, downloadOne, ZIP_WARN_BYTES, type ZipProgress,
@@ -116,6 +118,23 @@ export default function GalleryView() {
     if (!access) navigate(`${ROUTES.gallery[lang]}/${slug}`, { replace: true })
   }, [access, slug, lang, navigate])
 
+  /*
+    Voltar a um separador que ficou aberto de um dia para o outro.
+
+    Os endereços das fotografias duram duas horas. Passado esse tempo a página
+    continua lá, mas nada abre nem descarrega. Volta-se à entrada, que reabre
+    sozinha quem veio por link e pede a password aos outros.
+  */
+  useEffect(() => {
+    const aoVoltar = () => {
+      if (document.visibilityState === 'visible' && !abortRef.current && !loadSession(slug)) {
+        navigate(`${ROUTES.gallery[lang]}/${slug}`, { replace: true })
+      }
+    }
+    document.addEventListener('visibilitychange', aoVoltar)
+    return () => document.removeEventListener('visibilitychange', aoVoltar)
+  }, [slug, lang, navigate])
+
   const photos = useMemo(() => access?.photos ?? [], [access])
   /*
     Alturas diferentes por ecrã: no telemóvel, linhas de 300px dariam uma
@@ -149,6 +168,15 @@ export default function GalleryView() {
   // a meio por um temporizador não é uma apresentação, é uma avaria.
   const [slideshow, setSlideshow] = useState(false)
 
+  /*
+    Qual o vídeo que está à espera de o cliente escolher a versão.
+
+    Guarda-se o índice e não um booleano porque a escolha é daquele ficheiro: o
+    tamanho que aparece nos botões é o dele, e fechar a janela não pode deixar
+    para trás um estado que se aplique ao seguinte.
+  */
+  const [versaoDe, setVersaoDe] = useState<number | null>(null)
+
   const close = useCallback(() => {
     setSlideshow(false)
     setOpen(null)
@@ -168,8 +196,13 @@ export default function GalleryView() {
 
   // Navegação por teclado no lightbox.
   useEffect(() => {
-    if (open === null) return
+    if (open === null && versaoDe === null) return
     const onKey = (e: KeyboardEvent) => {
+      // A janela da versão está por cima: as teclas são dela primeiro.
+      if (versaoDe !== null) {
+        if (e.key === 'Escape') setVersaoDe(null)
+        return
+      }
       if (e.key === 'Escape') close()
       if (e.key === 'ArrowRight') step(1)
       if (e.key === 'ArrowLeft') step(-1)
@@ -180,7 +213,21 @@ export default function GalleryView() {
       window.removeEventListener('keydown', onKey)
       document.body.style.overflow = ''
     }
-  }, [open, close, step])
+  }, [open, versaoDe, close, step])
+
+  const visor = useDialogo<HTMLDivElement>(open !== null)
+  const janelaVersao = useDialogo<HTMLDivElement>(versaoDe !== null)
+  const deslizar = useDeslizar(() => step(-1), () => step(1))
+
+  /**
+   * A seguinte começa a vir quando a actual já chegou, e nunca antes: a primeira
+   * coisa que a rede de um telemóvel tem de trazer é a que se está a ver.
+   */
+  function adiantarSeguinte() {
+    if (open === null || photos.length < 2) return
+    const seguinte = photos[(open + 1) % photos.length]
+    if (seguinte?.url && !isVideo(seguinte)) new Image().src = seguinte.url
+  }
 
   /**
    * Marca ou desmarca uma fotografia. O coração muda já, antes da resposta —
@@ -264,15 +311,6 @@ export default function GalleryView() {
       abortRef.current = null
     }
   }
-
-  /*
-    Qual o vídeo que está à espera de o cliente escolher a versão.
-
-    Guarda-se o índice e não um booleano porque a escolha é daquele ficheiro: o
-    tamanho que aparece nos botões é o dele, e fechar a janela não pode deixar
-    para trás um estado que se aplique ao seguinte.
-  */
-  const [versaoDe, setVersaoDe] = useState<number | null>(null)
 
   /**
    * Um toque em descarregar.
@@ -384,7 +422,7 @@ export default function GalleryView() {
                 className="inline-flex items-center gap-2.5 bg-titanium text-eerie px-6 py-3 rounded-full text-[11px] uppercase tracking-[0.18em] font-semibold active:scale-95 transition-all min-h-[44px] disabled:opacity-60 disabled:cursor-wait"
               >
                 <Package size={14} />
-                {zipping ? `${zipping.phase} ${zipping.done}/${zipping.total}` : t.gallery.downloadAll}
+                {zipping ? `${zipping.phase === 'descarregar' ? t.gallery.zipDownloading : t.gallery.zipPacking} ${zipping.done}/${zipping.total}` : t.gallery.downloadAll}
               </button>
             )}
             {/* Só aparece depois de haver escolhas — um botão a dizer
@@ -409,8 +447,11 @@ export default function GalleryView() {
             )}
             <button
               onClick={() => {
+                // Quem entrou por link não tem password: devolvê-lo ao formulário
+                // era deixá-lo à frente de uma porta sem chave.
+                const porLink = Boolean(lerSegredo(slug))
                 clearSession(slug)
-                navigate(`${ROUTES.gallery[lang]}/${slug}`)
+                navigate(porLink ? ROUTES.home[lang] : `${ROUTES.gallery[lang]}/${slug}`)
               }}
               className="text-[11px] uppercase tracking-[0.18em] text-titanium/55 hover:text-titanium/70 transition-colors px-3 py-2 ml-auto"
             >
@@ -557,7 +598,10 @@ export default function GalleryView() {
             transition={{ duration: 0.25 }}
             // Opaco, não 97%: com transparência via-se o site inteiro por trás
             // da fotografia. Numa galeria a foto tem de ser a única coisa no ecrã.
-            className="fixed inset-0 z-[120] bg-eerie flex flex-col"
+            className="fixed inset-0 z-[120] bg-eerie flex flex-col outline-none"
+            ref={visor}
+            tabIndex={-1}
+            {...deslizar}
             role="dialog"
             aria-modal="true"
             aria-label={current.fileName}
@@ -635,6 +679,7 @@ export default function GalleryView() {
                   key={current.id}
                   src={current.url ?? ''}
                   alt={current.fileName}
+                  onLoad={adiantarSeguinte}
                   className="max-w-full max-h-full object-contain"
                 />
               )}
@@ -677,7 +722,12 @@ export default function GalleryView() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.15 }}
-            className="fixed inset-0 z-[110] bg-eerie/90 flex items-center justify-center p-6"
+            className="fixed inset-0 z-[130] bg-eerie/90 flex items-center justify-center p-6 outline-none"
+            ref={janelaVersao}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.gallery.chooseVersion}
             onClick={() => setVersaoDe(null)}
           >
             <div
@@ -718,7 +768,7 @@ export default function GalleryView() {
 
               <button
                 onClick={() => setVersaoDe(null)}
-                className="w-full mt-4 py-2 label-sm text-titanium/50 hover:text-titanium/80 transition-colors"
+                className="w-full mt-4 py-2 min-h-[44px] label-sm text-titanium/50 hover:text-titanium/80 transition-colors"
               >
                 {t.gallery.cancel}
               </button>

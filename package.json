@@ -10,6 +10,8 @@
     "build:demo": "node scripts/gen-public.mjs && tsc -b && vite build --mode demo && node scripts/prerender.mjs",
     "lint": "eslint .",
     "test:sql": "scripts/testar-sql.sh",
+    "test:unidades": "node --experimental-strip-types --test tests/*.test.ts",
+    "test:site": "node scripts/testar-site.mjs",
     "preview": "vite preview",
     "images": "node scripts/optimize-images.mjs",
     "setup:check": "node scripts/check-setup.mjs",

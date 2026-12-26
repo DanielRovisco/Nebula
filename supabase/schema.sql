@@ -273,7 +273,14 @@ grant execute on function is_admin() to authenticated;
 
 -- Semeia com as contas que já existem, que hoje são as vossas. Sem isto, correr
 -- este script tirava o acesso ao painel a toda a gente, incluindo a vocês.
-insert into admins (user_id) select id from auth.users on conflict do nothing;
+--
+-- Só quando a lista está vazia. Este ficheiro corre em cada publicação, e sem a
+-- condição cada uma promovia a admin todas as contas que existissem: a lista
+-- deixava de separar fosse quem fosse. Para juntar alguém depois disto:
+--   insert into admins (user_id) select id from auth.users where email = '...';
+insert into admins (user_id)
+  select id from auth.users where not exists (select 1 from admins)
+  on conflict do nothing;
 
 -- ─── Row Level Security ─────────────────────────────────────────────────────
 -- Ninguém anónimo lê estas tabelas. O cliente nunca fala com elas diretamente:
@@ -1243,6 +1250,11 @@ alter table event_media add column if not exists uploader_key text;
 alter table event_media add column if not exists client_id text;
 alter table event_media add column if not exists deleted_at timestamptz;
 
+-- Um ficheiro, uma linha. Sem isto, um convidado registava como seu o ficheiro
+-- de outro, mandava-o para o lixo, e quando os noivos esvaziassem o lixo ia-se o
+-- original de outra pessoa.
+create unique index if not exists event_media_chave_idx on event_media (storage_key);
+
 create index if not exists event_media_uploader_idx
   on event_media (event_id, uploader_key);
 
@@ -1651,7 +1663,9 @@ begin
   return n;
 end $$;
 
-revoke all on function mostra_numero(uuid, int) from public;
+-- O `anon` pelo nome, e não só o `public`: o Supabase dá-lhe a permissão
+-- directamente em cada função nova, e tirá-la ao `public` não lha tira a ele.
+revoke all on function mostra_numero(uuid, int) from public, anon;
 grant execute on function mostra_numero(uuid, int) to authenticated;
 
 -- A versão anterior, que só sabia dar o número seguinte. Sai: quem a chamasse
@@ -1682,3 +1696,63 @@ create policy "dono gere as fotografias das suas mostras" on print_photos
     select 1 from print_galleries g where g.id = gallery_id and g.owner_id = (select auth.uid())))
   with check (exists (
     select 1 from print_galleries g where g.id = gallery_id and g.owner_id = (select auth.uid())));
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- Ordem das fotografias, numa ida só
+-- ═══════════════════════════════════════════════════════════════════════════
+--
+-- Arrastar uma fotografia mandava um pedido por cada fotografia da galeria. Numa
+-- de seiscentas eram seiscentos pedidos ao mesmo tempo, e os que falhavam
+-- falhavam calados: a ordem no ecrã deixava de ser a que ficava guardada.
+--
+-- Corre com as permissões de quem chama: quem decide é a política da tabela.
+create or replace function ordenar_fotos(p_gallery uuid, p_ids uuid[])
+returns int
+language sql
+set search_path = public as $$
+  with nova as (
+    select id, (posicao - 1)::int as posicao
+      from unnest(p_ids) with ordinality as t(id, posicao)
+  ), mexidas as (
+    update photos f set sort_order = nova.posicao
+      from nova
+     where f.id = nova.id and f.gallery_id = p_gallery
+       and f.sort_order is distinct from nova.posicao
+    returning 1
+  )
+  select count(*)::int from mexidas
+$$;
+
+revoke all on function ordenar_fotos(uuid, uuid[]) from public, anon;
+grant execute on function ordenar_fotos(uuid, uuid[]) to authenticated;
+
+-- Quantas fotografias tem cada galeria.
+--
+-- Contado aqui e não no painel: a API devolve no máximo mil linhas por pedido, e
+-- a partir da milésima fotografia as contagens do painel começavam a mentir.
+create or replace view fotos_por_galeria with (security_invoker = true) as
+  select gallery_id, count(*)::int as quantas, coalesce(sum(size_bytes), 0)::bigint as bytes
+    from photos group by gallery_id;
+
+revoke all on fotos_por_galeria from public, anon;
+grant select on fotos_por_galeria to authenticated;
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- O que o visitante sem conta nem sequer pode pedir
+-- ═══════════════════════════════════════════════════════════════════════════
+--
+-- O Supabase dá ao `anon` todas as permissões sobre cada tabela nova do `public`
+-- e deixa ao RLS o trabalho de não devolver nada. Funciona, mas é um cadeado só:
+-- uma política escrita com um engano abria a tabela ao mundo. O site público só
+-- lê as tabelas `site_*`; estas são todas lidas pelas Edge Functions ou pelo
+-- painel, e o `anon` não tem nada que lhes tocar.
+revoke all on
+  admins, galleries, photos, access_attempts, gallery_events, gallery_favorites,
+  events, event_media, print_galleries, print_photos, print_numeros
+  from anon;
+
+-- E as tabelas públicas são para ler. Escrever nelas é do painel.
+revoke insert, update, delete, truncate, references, trigger on
+  site_categories, site_photos, site_testimonials, site_service_covers,
+  site_stories, site_story_blocks
+  from anon;

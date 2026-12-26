@@ -24,7 +24,7 @@ export default function Breadcrumbs({ items }: { items: Migalha[] }) {
   const link = useLink()
 
   return (
-    <nav aria-label="Migalhas" className="mb-6">
+    <nav aria-label={t.common.breadcrumbs} className="mb-6">
       <ol className="flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-[0.14em] text-titanium/55">
         <li>
           <Link to={link('home')} className="alvo-toque hover:text-titanium transition-colors">

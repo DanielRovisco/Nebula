@@ -46,6 +46,17 @@ Deno.serve(async (req) => {
   const { data: userData, error: userError } = await userClient.auth.getUser()
   if (userError || !userData.user) return json({ error: 'unauthorized' }, 401)
 
+  /*
+    Ter conta não chega: tem de ser uma conta nossa.
+
+    A base de dados já faz esta pergunta em todas as políticas, e esta função não
+    a fazia. Quem entrasse com outra conta qualquer via a base de dados vazia,
+    mas podia ler e apagar os ficheiros todos por aqui.
+  */
+  const { data: nosso, error: erroAdmin } = await userClient.rpc('is_admin')
+  if (erroAdmin) return json({ error: 'server_error' }, 500)
+  if (nosso !== true) return json({ error: 'unauthorized' }, 401)
+
   let body: Record<string, unknown>
   try {
     body = await req.json()

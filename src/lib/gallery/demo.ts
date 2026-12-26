@@ -1,4 +1,4 @@
-import type { ResultadoPreparar } from './api'
+import type { Falhado, ResultadoPreparar } from './api'
 import type { Espaco, Gallery, GalleryAccess, GalleryEvent, GalleryPatch, NewGallery, Photo } from './types'
 import { asset } from '../asset'
 
@@ -273,6 +273,7 @@ export const demoApi = {
       onProgress(++done)
     }
     save(s)
+    return [] as Falhado[]
   },
 
   /* Na demonstração não há vídeos nem R2: não há fotograma para tirar. */

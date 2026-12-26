@@ -35,9 +35,9 @@ export async function dataDaFotografia(file: File): Promise<string | null> {
       // APP1 é o segmento onde o EXIF vive.
       if (marcador === 0xe1) {
         const inicio = pos + 4
-        // "Exif\0\0"
-        if (view.getUint32(inicio) !== 0x45786966) return null
-        return lerTiff(view, inicio + 6)
+        // "Exif\0\0". O XMP também vive num APP1 e pode vir primeiro: nesse caso
+        // segue-se para o próximo em vez de concluir que não há data.
+        if (view.getUint32(inicio) === 0x45786966) return lerTiff(view, inicio + 6)
       }
       if (tamanho < 2) break
       pos += 2 + tamanho

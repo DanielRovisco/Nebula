@@ -19,6 +19,7 @@ export const pt = {
   },
 
   common: {
+    breadcrumbs: 'Onde está',
     backToSite: '← Voltar ao site',
     talkToUs: 'Falar connosco',
     exploreMore: 'Explorar',
@@ -575,12 +576,16 @@ export const pt = {
     writeToUs: 'escrevam-nos',
     serverError: 'Não conseguimos verificar o acesso neste momento. Tentem daqui a pouco ou',
     talkToUs: 'falem connosco',
+    opening: 'A abrir a vossa galeria…',
+    deadLink: 'Este link já não abre a galeria. Peçam-nos um novo, ou entrem com a password se vos enviámos uma. Se precisarem,',
     notConfiguredTitle: 'Galerias por configurar',
     notConfigured: 'Faltam as variáveis do Supabase neste deploy, por isso o acesso está indisponível. Ver o README.',
   },
 
   gallery: {
     seoDescription: 'Galeria privada de cliente.',
+    zipDownloading: 'A descarregar',
+    zipPacking: 'A preparar o ZIP',
     files: 'ficheiro',
     filesPlural: 'ficheiros',
     chosen: 'escolhida',

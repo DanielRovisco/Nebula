@@ -25,6 +25,7 @@ export const en: Dict = {
   },
 
   common: {
+    breadcrumbs: 'Breadcrumb',
     backToSite: '← Back to the site',
     talkToUs: 'Get in touch',
     exploreMore: 'Explore',
@@ -502,12 +503,16 @@ export const en: Dict = {
     writeToUs: 'write to us',
     serverError: 'We cannot verify your access right now. Please try again shortly, or',
     talkToUs: 'get in touch',
+    opening: 'Opening your gallery…',
+    deadLink: 'This link no longer opens the gallery. Ask us for a new one, or use the password if we sent you one. If you need us,',
     notConfiguredTitle: 'Galleries not configured',
     notConfigured: 'The Supabase variables are missing from this deploy, so access is unavailable. See the README.',
   },
 
   gallery: {
     seoDescription: 'Private client gallery.',
+    zipDownloading: 'Downloading',
+    zipPacking: 'Preparing the ZIP',
     files: 'file',
     filesPlural: 'files',
     chosen: 'chosen',

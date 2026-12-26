@@ -3,6 +3,7 @@ import { fotogramaDeVideo } from '../fotograma'
 import { DEBITO_QUE_JA_CHEGA, sabeConverter, versaoLeveDeVideo } from '../versaoLeve'
 import { dataDaFotografia } from './exif'
 import { demoApi } from './demo'
+import { grupos, todasAsLinhas } from '../linhas'
 import type { Espaco, Gallery, GalleryAccess, GalleryEvent, GalleryPatch, NewGallery, Photo } from './types'
 
 export const THUMB_EDGE = 640
@@ -74,14 +75,49 @@ export async function callAdmin<T>(body: Record<string, unknown>): Promise<T> {
   return res.json()
 }
 
+/**
+ * Apaga ficheiros do R2, e queixa-se se algum ficar.
+ *
+ * A função devolve os que não conseguiu apagar e ninguém lia a resposta: a linha
+ * saía da base de dados na mesma e o ficheiro ficava lá, pago e sem nada que
+ * dissesse que existia. Parando aqui, as linhas ficam e tenta-se outra vez.
+ */
+async function apagarDoR2(chaves: string[]) {
+  for (const grupo of grupos(chaves, 500)) {
+    const { failed } = await callAdmin<{ failed?: string[] }>({ action: 'delete', keys: grupo })
+    if (failed?.length) {
+      throw new Error(
+        `Não consegui apagar ${failed.length === 1 ? 'um ficheiro' : `${failed.length} ficheiros`} do armazenamento. Tenta outra vez.`,
+      )
+    }
+  }
+}
+
 /** Envia um blob para o R2 usando um PUT pré-assinado. */
 export async function putToR2(url: string, blob: Blob, contentType: string) {
-  const res = await fetch(url, {
-    method: 'PUT',
-    headers: { 'content-type': contentType },
-    body: blob,
-  })
-  if (!res.ok) throw new Error(`O upload falhou (${res.status}).`)
+  /*
+    Três tentativas. O endereço assinado serve para todas, e escrever duas vezes
+    no mesmo sítio dá o mesmo ficheiro. Uma falha de rede passageira numa leva de
+    centenas é quase certa, e não pode custar uma fotografia.
+  */
+  for (let tentativa = 0; ; tentativa++) {
+    let porque: string
+    try {
+      const res = await fetch(url, {
+        method: 'PUT',
+        headers: { 'content-type': contentType },
+        body: blob,
+      })
+      if (res.ok) return
+      porque = `O upload falhou (${res.status}).`
+      if (res.status < 500) throw new Error(porque)
+    } catch (e) {
+      if (!(e instanceof TypeError)) throw e
+      porque = 'O upload falhou por falta de rede.'
+    }
+    if (tentativa >= 2) throw new Error(porque)
+    await new Promise((r) => setTimeout(r, 1000 * 2 ** tentativa))
+  }
 }
 
 /**
@@ -174,6 +210,12 @@ export type EstadoLeve =
   | 'sem_imagem'
   | 'falhou'
 
+/** Um ficheiro que não chegou a subir, e porquê. */
+export interface Falhado {
+  ficheiro: File
+  porque: string
+}
+
 export interface ResultadoPreparar {
   imagem: 'feita' | 'sem_video' | 'sem_fotograma' | 'falhou'
   leve: EstadoLeve
@@ -203,13 +245,12 @@ const realApi = {
       .order('created_at', { ascending: false })
     if (error) throw new Error(error.message)
 
-    // Contagem de fotos por galeria numa só ida à base de dados.
-    const { data: counts } = await sb.from('photos').select('gallery_id')
-    const tally = new Map<string, number>()
-    for (const row of counts ?? []) {
-      const id = (row as { gallery_id: string }).gallery_id
-      tally.set(id, (tally.get(id) ?? 0) + 1)
-    }
+    // Contadas pela base de dados: trazer as linhas para as contar aqui parava
+    // nas mil, que é o que a API devolve de cada vez.
+    const { data: counts } = await sb.from('fotos_por_galeria').select('gallery_id, quantas')
+    const tally = new Map(
+      (counts ?? []).map((r) => [r.gallery_id as string, r.quantas as number]),
+    )
 
     return (data ?? []).map((r) => ({
       ...rowToGallery(r),
@@ -221,11 +262,12 @@ const realApi = {
     const sb = supabase()
     const [g, p] = await Promise.all([
       sb.from('galleries_admin').select('*').eq('id', id).single(),
-      sb.from('photos').select('*').eq('gallery_id', id).order('sort_order'),
+      todasAsLinhas<Record<string, unknown>>((de, ate) =>
+        sb.from('photos').select('*').eq('gallery_id', id)
+          .order('sort_order').order('id').range(de, ate)),
     ])
     if (g.error) throw new Error(g.error.message)
-    if (p.error) throw new Error(p.error.message)
-    return { gallery: rowToGallery(g.data), photos: (p.data ?? []).map(rowToPhoto) }
+    return { gallery: rowToGallery(g.data), photos: p.map(rowToPhoto) }
   },
 
   async createGallery(input: NewGallery): Promise<Gallery> {
@@ -310,18 +352,26 @@ const realApi = {
     // saberíamos que caminhos limpar, deixando o storage a pagar por lixo.
     // A cópia leve dos vídeos conta: esquecê-la deixava no bucket um ficheiro
     // por galeria apagada, pago e invisível.
-    const { data: photos } = await sb
+    const photos = await todasAsLinhas((de, ate) => sb
       .from('photos')
       .select('storage_path, thumb_path, preview_path')
       .eq('gallery_id', id)
-    const paths = (photos ?? []).flatMap((p) =>
+      .order('id')
+      .range(de, ate))
+    await apagarDoR2(photos.flatMap((p) =>
       [p.storage_path, p.thumb_path, p.preview_path].filter(Boolean) as string[],
-    )
-    if (paths.length) await callAdmin({ action: 'delete', keys: paths })
+    ))
     const { error } = await sb.from('galleries').delete().eq('id', id)
     if (error) throw new Error(error.message)
   },
 
+  /**
+   * Carrega ficheiros, um a um, e devolve os que não subiram.
+   *
+   * Um ficheiro que falha não leva os outros atrás. Antes o primeiro erro parava
+   * a leva inteira, e numa de seiscentas fotografias ficava-se sem saber quais
+   * tinham entrado.
+   */
   async uploadPhotos(
     galleryId: string,
     files: File[],
@@ -335,8 +385,9 @@ const realApi = {
       */
       aoConverter?: (nome: string, fraccao: number) => void
     } = {},
-  ) {
+  ): Promise<Falhado[]> {
     const sb = supabase()
+    const falhados: Falhado[] = []
     const { data: existing } = await sb
       .from('photos')
       .select('sort_order')
@@ -346,7 +397,7 @@ const realApi = {
     let order = ((existing?.[0]?.sort_order as number) ?? -1) + 1
     let done = 0
 
-    for (const file of files) {
+    for (const file of files) try {
       const video = file.type.startsWith('video/')
 
       // Lido do ficheiro original, antes de qualquer redução: o canvas por onde
@@ -467,12 +518,18 @@ const realApi = {
         // espaço que ninguém consegue ver nem apagar pela interface.
         await callAdmin({
           action: 'delete',
-          keys: [full.key, storedThumb].filter(Boolean) as string[],
+          keys: [full.key, storedThumb, preview?.key].filter(Boolean) as string[],
         }).catch(() => {})
-        throw new Error(`${file.name}: ${error.message}`)
+        throw new Error(error.message)
       }
       onProgress(++done)
+    } catch (e) {
+      // Sem sessão falham todos: não vale a pena descobri-lo ficheiro a ficheiro.
+      if ((e as Error).message.startsWith('Sessão expirada')) throw e
+      falhados.push({ ficheiro: file, porque: (e as Error).message })
+      onProgress(++done)
     }
+    return falhados
   },
 
   /**
@@ -580,7 +637,15 @@ const realApi = {
             : {}),
         })
         .eq('id', photo.id)
-      if (error) return { imagem: 'falhou', leve }
+      if (error) {
+        // Nada ficou a apontar para o que se acabou de subir.
+        await apagarDoR2([t.key, preview?.key].filter(Boolean) as string[]).catch(() => {})
+        return { imagem: 'falhou', leve }
+      }
+      // As versões que estas substituem já não são de ninguém.
+      await apagarDoR2(
+        [photo.thumbPath, preview ? photo.previewPath : null].filter(Boolean) as string[],
+      ).catch(() => {})
       return { imagem: 'feita', leve }
     } catch {
       return { imagem: 'falhou', leve: 'falhou' }
@@ -612,7 +677,7 @@ const realApi = {
       const keys = (data ?? [])
         .flatMap((r) => [r.storage_path, r.thumb_path, r.preview_path])
         .filter(Boolean) as string[]
-      if (keys.length) await callAdmin({ action: 'delete', keys })
+      await apagarDoR2(keys)
       const { error } = await sb.from('photos').delete().in('id', grupo)
       if (error) throw new Error(error.message)
     }
@@ -628,7 +693,7 @@ const realApi = {
     if (data) {
       const paths = [data.storage_path, data.thumb_path, data.preview_path]
         .filter(Boolean) as string[]
-      if (paths.length) await callAdmin({ action: 'delete', keys: paths })
+      await apagarDoR2(paths)
     }
     const { error } = await sb.from('photos').delete().eq('id', photoId)
     if (error) throw new Error(error.message)
@@ -666,11 +731,10 @@ const realApi = {
     return (data as number) ?? 0
   },
 
-  async reorderPhotos(_galleryId: string, orderedIds: string[]) {
-    const sb = supabase()
-    await Promise.all(
-      orderedIds.map((id, i) => sb.from('photos').update({ sort_order: i }).eq('id', id)),
-    )
+  async reorderPhotos(galleryId: string, orderedIds: string[]) {
+    const { error } = await supabase()
+      .rpc('ordenar_fotos', { p_gallery: galleryId, p_ids: orderedIds })
+    if (error) throw new Error('A ordem não ficou guardada. Tenta outra vez.')
   },
 
   async listEvents(galleryId: string, limit = 60): Promise<GalleryEvent[]> {
@@ -729,9 +793,9 @@ const realApi = {
         incompleta, porque um número por baixo sobre espaço livre é exactamente
         o número que faz alguém sair para um casamento sem espaço.
       */
-      const { data, error } = await supabase().from('photos').select('size_bytes')
+      const { data, error } = await supabase().from('fotos_por_galeria').select('bytes')
       if (error) throw new Error(error.message)
-      const soma = (data ?? []).reduce((t, r) => t + ((r.size_bytes as number) ?? 0), 0)
+      const soma = (data ?? []).reduce((t, r) => t + ((r.bytes as number) ?? 0), 0)
       return {
         total: soma, galerias: null, eventos: null, site: null,
         incompleto: true, porque: 'so_a_conta_da_base_de_dados',
@@ -789,6 +853,7 @@ const realApi = {
       .from('gallery_favorites')
       .select('photo_id')
       .eq('gallery_id', galleryId)
+      .limit(1000)
     if (error) throw new Error(error.message)
     return (data ?? []).map((r) => r.photo_id as string)
   },

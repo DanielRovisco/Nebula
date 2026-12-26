@@ -135,7 +135,7 @@ Deno.serve(async (req) => {
     // O que está no lixo não se mostra a ninguém. Continua guardado.
     .is('deleted_at', null)
     .order('created_at', { ascending: false })
-    .limit(500)
+    .limit(1000)
 
   /*
     Com a galeria fechada aos convidados, cada um vê só o que carregou. Quem ele

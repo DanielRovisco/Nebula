@@ -6,6 +6,7 @@
  * servidor. A chave anónima vai no cabeçalho porque o Supabase a exige à
  * entrada, não porque identifique alguém.
  */
+import { prazo } from '../prazo'
 import { anonKey, functionsUrl } from '../gallery/config'
 import { guardarFicheiro } from '../guardarFicheiro'
 
@@ -75,7 +76,7 @@ async function chamar<T>(fn: string, body: Record<string, unknown>): Promise<T> 
         `fetch` pendurado numa ligação meio aberta segurava a fila inteira, que
         é exactamente o que aconteceu no primeiro teste a sério.
       */
-      signal: AbortSignal.timeout(30000),
+      signal: prazo(30000),
     })
   } catch {
     // Estado 0 quer dizer "não houve resposta". É diferente de um erro do

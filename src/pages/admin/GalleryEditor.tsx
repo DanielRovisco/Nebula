@@ -19,6 +19,7 @@ import { slugify } from '../../lib/gallery/helpers'
 import {
   guardarPassword, lerPassword, mensagemDePartilha, mensagemSemPassword,
 } from '../../lib/gallery/partilha'
+import { grupos } from '../../lib/linhas'
 import { nomeDaCopiaLeve } from '../../lib/gallery/download'
 import ProvaDeVideo from './ProvaDeVideo'
 import GalleryActivity from './GalleryActivity'
@@ -110,9 +111,9 @@ export default function GalleryEditor() {
     */
     const comImagem = photos.filter((f) => f.thumbPath || !isVideo(f))
     const chaves = comImagem.map((f) => f.thumbPath ?? f.storagePath)
-    api
-      .readUrls(chaves)
-      .then((urls) => {
+    Promise.all(grupos(chaves, 400).map((g) => api.readUrls(g)))
+      .then((partes) => {
+        const urls = partes.flat()
         if (!vivo) return
         setThumbs(Object.fromEntries(comImagem.map((f, i) => [f.id, urls[i]])))
       })
@@ -183,12 +184,12 @@ export default function GalleryEditor() {
    * contrário, um upload que falhasse a meio deixava a galeria sem a
    * fotografia antiga e sem a nova.
    */
-  async function enviar(files: File[], aSubstituir: string[] = []) {
+  async function enviar(files: File[], aSubstituir: { id: string; nome: string }[] = []) {
     if (!gallery) return
     setError(null)
     setUpload({ done: 0, total: files.length })
     try {
-      await api.uploadPhotos(
+      const falhados = await api.uploadPhotos(
         gallery.id,
         files,
         (done) => setUpload({ done, total: files.length }),
@@ -203,14 +204,28 @@ export default function GalleryEditor() {
         },
       )
       setConversao(null)
-      if (aSubstituir.length) await api.apagarFotos(aSubstituir)
+      // Só sai a antiga cuja substituta entrou mesmo.
+      const naoSubiram = new Set(falhados.map((f) => f.ficheiro.name.toLowerCase()))
+      const aTirar = aSubstituir.filter((s) => !naoSubiram.has(s.nome.toLowerCase())).map((s) => s.id)
+      if (aTirar.length) await api.apagarFotos(aTirar)
       load()
-      flash(
-        `${files.length} ${files.length === 1 ? 'foto adicionada' : 'fotos adicionadas'}.`
-        + (aSubstituir.length
-          ? ` ${aSubstituir.length} ${aSubstituir.length === 1 ? 'substituída' : 'substituídas'}.`
-          : ''),
-      )
+      const subiram = files.length - falhados.length
+      if (subiram) {
+        flash(
+          `${subiram} ${subiram === 1 ? 'foto adicionada' : 'fotos adicionadas'}.`
+          + (aTirar.length
+            ? ` ${aTirar.length} ${aTirar.length === 1 ? 'substituída' : 'substituídas'}.`
+            : ''),
+        )
+      }
+      if (falhados.length) {
+        const nomes = falhados.slice(0, 5).map((f) => f.ficheiro.name).join(', ')
+        const resto = falhados.length > 5 ? ` e mais ${falhados.length - 5}` : ''
+        setError(
+          `${falhados.length === 1 ? 'Um ficheiro não subiu' : `${falhados.length} ficheiros não subiram`}: `
+          + `${nomes}${resto}. ${falhados[0].porque} Os outros entraram; volta a escolher só estes.`,
+        )
+      }
     } catch (e) {
       setError((e as Error).message)
       load()
@@ -275,9 +290,9 @@ export default function GalleryEditor() {
 
   function substituirRepetidos() {
     if (!repetidos) return
-    const { ficheiros, ids } = repetidos
+    const { ficheiros, ids, nomes } = repetidos
     setRepetidos(null)
-    void enviar(ficheiros, ids)
+    void enviar(ficheiros, ids.map((id, i) => ({ id, nome: nomes[i] })))
   }
 
   function renomearRepetidos() {
@@ -321,7 +336,11 @@ export default function GalleryEditor() {
     const [moved] = next.splice(from, 1)
     next.splice(to, 0, moved)
     setPhotos(next)
-    api.reorderPhotos(id, next.map((p) => p.id)).catch((e) => setError((e as Error).message))
+    api.reorderPhotos(id, next.map((p) => p.id)).catch((e) => {
+      // A ordem no ecrã não pode ficar diferente da que está guardada.
+      setError((e as Error).message)
+      load()
+    })
   }
 
   const { aArrastar, propsDe } = useArrastar(move)
@@ -549,8 +568,9 @@ export default function GalleryEditor() {
       ])
 
       const [urls, urlsAnexo] = await Promise.all([
-        api.readUrls(caminhos),
-        api.readUrls(anexos.map((a) => a.chave), anexos.map((a) => a.nome)),
+        Promise.all(grupos(caminhos, 400).map((g) => api.readUrls(g))).then((p) => p.flat()),
+        Promise.all(grupos(anexos, 400).map((g) =>
+          api.readUrls(g.map((a) => a.chave), g.map((a) => a.nome)))).then((p) => p.flat()),
       ])
       const porCaminho = new Map(caminhos.map((c, i) => [c, urls[i]]))
       const porAnexo = new Map(anexos.map((a, i) => [a.chave, urlsAnexo[i]]))

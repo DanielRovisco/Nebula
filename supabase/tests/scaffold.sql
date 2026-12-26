@@ -27,6 +27,17 @@ begin
   end if;
 end $$;
 
+-- O Supabase dá tudo aos três papéis em cada tabela e função nova do `public`.
+-- Sem imitar isto, um `revoke ... from public` parecia bastar: aqui dava "SIM" e
+-- em produção a função continuava aberta ao anónimo.
+alter default privileges in schema public
+  grant all on tables to anon, authenticated, service_role;
+alter default privileges in schema public
+  grant all on functions to anon, authenticated, service_role;
+alter default privileges in schema public
+  grant all on sequences to anon, authenticated, service_role;
+grant usage on schema public, extensions to anon, authenticated, service_role;
+
 -- O Supabase tem estas tabelas mesmo não as usando nós (as fotos estão no R2).
 create schema if not exists storage;
 
@@ -85,3 +96,5 @@ language sql stable as $$
   select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
 $$;
 
+-- No Supabase, os papéis da API chegam ao `auth.uid()`; é ele que as políticas usam.
+grant usage on schema auth to anon, authenticated, service_role;

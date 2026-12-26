@@ -6,7 +6,7 @@ import Seo from '../lib/Seo'
 import Reveal from '../lib/Reveal'
 import { api } from '../lib/gallery/api'
 import { CONFIGURED, DEMO } from '../lib/gallery/config'
-import { loadSession, saveSession } from '../lib/gallery/session'
+import { clearSession, guardarSegredo, lerSegredo, loadSession, saveSession } from '../lib/gallery/session'
 import { CONTACT } from '../lib/site'
 import { useLang, useT } from '../lib/i18n'
 import { GALLERY_VIEW, ROUTES } from '../lib/i18n/routes'
@@ -18,42 +18,55 @@ export default function GalleryAccess() {
   const navigate = useNavigate()
   const [slug, setSlug] = useState(slugParam ?? '')
   const [password, setPassword] = useState('')
-  const [status, setStatus] = useState<'idle' | 'checking' | 'error' | 'server'>('idle')
   const [params] = useSearchParams()
-  const segredo = params.get('k')
-
-  // Se o acesso ainda estiver válido nesta sessão, entra direto.
-  useEffect(() => {
-    if (slugParam && loadSession(slugParam)) navigate(`/galeria/${slugParam}/ver`, { replace: true })
-  }, [slugParam, navigate])
+  const codigo = slugParam?.trim().toLowerCase() ?? ''
+  /*
+    O segredo do endereço, ou o que ficou guardado quando se entrou por ele. O
+    segundo é o que deixa a galeria reabrir sozinha depois de os endereços das
+    fotografias expirarem.
+  */
+  const [segredo] = useState(() => params.get('k') || (codigo ? lerSegredo(codigo) : null))
+  const [status, setStatus] = useState<'idle' | 'opening' | 'checking' | 'error' | 'link' | 'server'>(
+    () => (codigo && segredo ? 'opening' : 'idle'),
+  )
 
   /*
-    Galerias abertas só com o link: o segredo vem no endereço e ninguém escreve
-    nada.
+    Entrar sem escrever nada: ou a sessão ainda serve, ou há um segredo de link.
 
     Entra-se e troca-se o endereço pelo da galeria, sem o segredo à vista. Um
     link com um segredo dentro não deve ficar na barra de um computador
     emprestado nem ser copiado de lá sem se dar conta do que leva.
 
     Falhar aqui não é um beco: o segredo pode ter sido trocado no painel, e aí
-    mostra-se o formulário da password como em qualquer outra galeria.
+    diz-se isso, com o formulário por baixo para quem tenha uma password.
   */
   useEffect(() => {
-    if (!slugParam || !segredo || loadSession(slugParam)) return
-    const codigo = slugParam.toLowerCase()
+    if (!codigo) return
+    const galeria = `${ROUTES.gallery[lang]}/${codigo}/${GALLERY_VIEW[lang]}`
+    if (loadSession(codigo)) {
+      navigate(galeria, { replace: true })
+      return
+    }
+    if (!segredo) return
     let vivo = true
     api
       .access(codigo, '', segredo)
       .then((access) => {
         if (!vivo) return
         saveSession(codigo, access)
-        navigate(`${ROUTES.gallery[lang]}/${codigo}/${GALLERY_VIEW[lang]}`, { replace: true })
+        guardarSegredo(codigo, segredo)
+        navigate(galeria, { replace: true })
       })
-      .catch(() => {})
+      .catch((e) => {
+        if (!vivo) return
+        const recusado = (e as Error).message === 'invalid_credentials'
+        if (recusado) clearSession(codigo)
+        setStatus(recusado ? 'link' : 'server')
+      })
     return () => {
       vivo = false
     }
-  }, [slugParam, segredo, navigate, lang])
+  }, [codigo, segredo, navigate, lang])
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -82,6 +95,7 @@ export default function GalleryAccess() {
       <Seo
         title={t.galleryAccess.seoTitle}
         description={t.galleryAccess.seoDescription}
+        noindex
       />
 
       {/*
@@ -101,7 +115,7 @@ export default function GalleryAccess() {
             {t.galleryAccess.title}
           </h1>
           <p className="text-sm text-titanium/50 leading-relaxed mt-5">
-            {t.galleryAccess.intro}
+            {status === 'opening' ? t.galleryAccess.opening : t.galleryAccess.intro}
           </p>
         </Reveal>
 
@@ -122,7 +136,23 @@ export default function GalleryAccess() {
         )}
 
         <Reveal delay={0.12} className="lg:border lg:border-white/10 lg:rounded-2xl lg:p-10">
+          {status === 'opening' ? (
+            // Quem entra pelo link não tem password: mostrar-lhe o formulário
+            // enquanto a galeria abre era pedir-lhe uma coisa que nunca recebeu.
+            <p role="status" className="mt-10 lg:mt-0 py-16 text-center text-sm text-titanium/60">
+              {t.galleryAccess.opening}
+            </p>
+          ) : (
           <form onSubmit={submit} className="mt-10 lg:mt-0 space-y-7">
+            {status === 'link' && (
+              <p role="alert" className="text-sm text-titanium/75 border border-white/15 rounded-xl p-4">
+                {t.galleryAccess.deadLink}{' '}
+                <a href={`mailto:${CONTACT.email}`} className="underline break-all">
+                  {t.galleryAccess.writeToUs}
+                </a>
+                .
+              </p>
+            )}
             <div>
               <label className="label-sm block mb-3" htmlFor="gallery-slug">
                 {t.galleryAccess.code}
@@ -188,6 +218,7 @@ export default function GalleryAccess() {
               {status === 'checking' ? t.galleryAccess.checking : t.galleryAccess.enter}
             </button>
           </form>
+          )}
         </Reveal>
       </section>
     </div>

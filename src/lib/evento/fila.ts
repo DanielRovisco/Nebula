@@ -271,6 +271,21 @@ export async function apagar(id: string): Promise<void> {
 }
 
 /**
+ * O tipo do ficheiro, pelo nome quando o browser não o diz.
+ *
+ * Há Androids que entregam um HEIC ou um MOV sem tipo nenhum. O servidor só
+ * aceita imagens e vídeos, e uma fotografia boa era recusada por vir sem rótulo.
+ */
+const TIPOS: Record<string, string> = {
+  heic: 'image/heic', heif: 'image/heif', jpg: 'image/jpeg', jpeg: 'image/jpeg',
+  png: 'image/png', webp: 'image/webp', avif: 'image/avif', dng: 'image/x-adobe-dng',
+  mov: 'video/quicktime', mp4: 'video/mp4', m4v: 'video/x-m4v', '3gp': 'video/3gpp',
+  webm: 'video/webm',
+}
+export const tipoDe = (f: { name: string; type: string }): string =>
+  f.type || TIPOS[f.name.split('.').pop()?.toLowerCase() ?? ''] || 'application/octet-stream'
+
+/**
  * Põe ficheiros na fila. Não envia nada: só os guarda.
  *
  * A separação é de propósito. Escolher ficheiros tem de ser instantâneo mesmo
@@ -286,7 +301,7 @@ export async function juntar(slug: string, ficheiros: File[], autor?: string): P
     // memória já, para o envio poder começar sem esperar pela cópia.
     dados: null,
     nome: f.name,
-    tipo: f.type || 'application/octet-stream',
+    tipo: tipoDe(f),
     tamanho: f.size,
     estado: 'espera',
     tentativas: 0,

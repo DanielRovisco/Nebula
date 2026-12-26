@@ -185,7 +185,13 @@ export default function Contact() {
     // como robô. Só depois de o formulário estar preenchido é que faz sentido
     // perguntar se foi mesmo uma pessoa a preenchê-lo.
     setTocado({ name: true, email: true, message: true, date: true })
-    if (Object.keys(erros).length > 0) return
+    const primeiro = (['name', 'email', 'date', 'message'] as const).find((c) => erros[c])
+    if (primeiro) {
+      // Leva-se a pessoa ao que falta: num telemóvel o campo errado pode estar
+      // fora do ecrã, e carregar em enviar parecia não fazer nada.
+      document.getElementById(`contact-${primeiro}`)?.focus()
+      return
+    }
 
     // Robô apanhado: nem envia nem avisa. Dizer "detetámos um robô" só ensina
     // o próximo a contornar.
@@ -460,6 +466,7 @@ export default function Contact() {
                   onChange={(e) => setForm({ ...form, date: e.target.value })}
                   onBlur={() => visitar('date')}
                   aria-invalid={Boolean(erro('date'))}
+                  aria-describedby={erro('date') ? 'erro-date' : undefined}
                   className="campo [color-scheme:dark] text-titanium/90"
                 />
                 {/* O campo de data desenha sempre o seu próprio dd/mm/aaaa, por
@@ -468,7 +475,7 @@ export default function Contact() {
                   {t.contact.date}{' '}
                   <span className="normal-case tracking-normal">{t.contact.optional}</span>
                 </label>
-                {erro('date') && <p className="text-xs text-red-300/80 mt-2">{erro('date')}</p>}
+                {erro('date') && <p id="erro-date" className="text-xs text-red-300/80 mt-2">{erro('date')}</p>}
               </div>
               <div className="relative">
                 <input

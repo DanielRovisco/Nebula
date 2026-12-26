@@ -9,6 +9,7 @@
  */
 import { supabase } from '../gallery/config'
 import { callAdmin } from '../gallery/api'
+import { grupos, todasAsLinhas } from '../linhas'
 
 export interface Evento {
   id: string
@@ -115,20 +116,25 @@ export async function guardarEvento(id: string, campos: Partial<Evento>): Promis
  * sem se ler, e do outro lado está o casamento inteiro de alguém.
  */
 export async function apagarEvento(id: string): Promise<{ ficheiros: number }> {
-  const { data: linhas, error: erroLer } = await supabase()
+  const linhas = await todasAsLinhas((de, ate) => supabase()
     .from('event_media')
     .select('storage_key, thumb_key')
     .eq('event_id', id)
-  if (erroLer) throw erroLer
+    .order('id')
+    .range(de, ate))
 
-  const chaves = (linhas ?? []).flatMap((l) =>
+  const chaves = linhas.flatMap((l) =>
     [l.storage_key as string, ...(l.thumb_key ? [l.thumb_key as string] : [])],
   )
 
   // Em blocos: o `delete` do R2 tem tecto por pedido, e um casamento grande
   // passa dele com folga.
   for (let i = 0; i < chaves.length; i += 500) {
-    await callAdmin({ action: 'delete', keys: chaves.slice(i, i + 500) })
+    const { failed } = await callAdmin<{ failed?: string[] }>({
+      action: 'delete', keys: chaves.slice(i, i + 500),
+    })
+    // Parar aqui deixa as linhas, e com elas a maneira de voltar a tentar.
+    if (failed?.length) throw new Error('Alguns ficheiros não saíram do armazenamento. Tenta outra vez.')
   }
 
   const { error } = await supabase().from('events').delete().eq('id', id)
@@ -137,15 +143,15 @@ export async function apagarEvento(id: string): Promise<{ ficheiros: number }> {
 }
 
 export async function listarMedia(eventId: string): Promise<MediaAdmin[]> {
-  const { data, error } = await supabase()
+  return todasAsLinhas<MediaAdmin>((de, ate) => supabase()
     .from('event_media')
     .select('*')
     .eq('event_id', eventId)
     // O lixo geriu-se no painel dos noivos, que é de quem são as fotografias.
     .is('deleted_at', null)
     .order('created_at', { ascending: false })
-  if (error) throw error
-  return (data ?? []) as MediaAdmin[]
+    .order('id')
+    .range(de, ate))
 }
 
 /**
@@ -200,8 +206,10 @@ export async function assinar(linhas: MediaAdmin[]): Promise<MediaAdmin[]> {
 
 export async function mudarEstado(ids: string[], status: MediaAdmin['status']): Promise<void> {
   if (!ids.length) return
-  const { error } = await supabase().from('event_media').update({ status }).in('id', ids)
-  if (error) throw error
+  for (const grupo of grupos(ids)) {
+    const { error } = await supabase().from('event_media').update({ status }).in('id', grupo)
+    if (error) throw error
+  }
 }
 
 /**
@@ -212,9 +220,11 @@ export async function mudarEstado(ids: string[], status: MediaAdmin['status']): 
  * nome e outra cor. Estas fotografias não são nossas.
  */
 export async function apagarMedia(linhas: MediaAdmin[]): Promise<void> {
-  const { error } = await supabase()
-    .from('event_media')
-    .update({ deleted_at: new Date().toISOString() })
-    .in('id', linhas.map((l) => l.id))
-  if (error) throw error
+  for (const grupo of grupos(linhas.map((l) => l.id))) {
+    const { error } = await supabase()
+      .from('event_media')
+      .update({ deleted_at: new Date().toISOString() })
+      .in('id', grupo)
+    if (error) throw error
+  }
 }

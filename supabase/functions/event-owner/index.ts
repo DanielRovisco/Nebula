@@ -24,6 +24,7 @@
 
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { cors, deleteObjects, json, presign, presignDownload } from '../_shared/r2.ts'
+import { grupos, todasAsLinhas } from '../_shared/linhas.ts'
 
 const VER_TTL = 60 * 60 * 4 // 4h: o casal fica a olhar para isto muito tempo
 
@@ -89,12 +90,13 @@ Deno.serve(async (req) => {
   }
 
   if (body.action === 'painel') {
-    const { data: linhas, error } = await sb
+    const { data: linhas, error } = await todasAsLinhas((de, ate) => sb
       .from('event_media')
       .select('id, kind, storage_key, thumb_key, original_name, content_type, size_bytes, width, height, taken_at, uploaded_by_name, status, deleted_at, created_at')
       .eq('event_id', evento.id)
       .order('created_at', { ascending: false })
-      .limit(2000)
+      .order('id', { ascending: true })
+      .range(de, ate))
     if (error) return json({ error: 'server_error' }, 500)
 
     const media = await Promise.all(
@@ -177,9 +179,11 @@ Deno.serve(async (req) => {
     if (!ids.length) return json({ ok: true })
     // O `event_id` no filtro não é decoração: sem ele, uma lista de ids de
     // outro casamento passava a ser editável com a chave deste.
-    const { error } = await sb
-      .from('event_media').update({ status }).eq('event_id', evento.id).in('id', ids)
-    if (error) return json({ error: 'server_error' }, 500)
+    for (const grupo of grupos(ids)) {
+      const { error } = await sb
+        .from('event_media').update({ status }).eq('event_id', evento.id).in('id', grupo)
+      if (error) return json({ error: 'server_error' }, 500)
+    }
     return json({ ok: true })
   }
 
@@ -195,28 +199,36 @@ Deno.serve(async (req) => {
   */
   if (body.action === 'apagar') {
     if (!ids.length) return json({ ok: true })
-    const { data: linhas, error } = await sb
-      .from('event_media')
-      .update({ deleted_at: new Date().toISOString() })
-      .eq('event_id', evento.id)
-      .in('id', ids)
-      .is('deleted_at', null)
-      .select('id')
-    if (error) return json({ error: 'server_error' }, 500)
-    return json({ ok: true, apagados: (linhas ?? []).length })
+    let apagados = 0
+    for (const grupo of grupos(ids)) {
+      const { data: linhas, error } = await sb
+        .from('event_media')
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('event_id', evento.id)
+        .in('id', grupo)
+        .is('deleted_at', null)
+        .select('id')
+      if (error) return json({ error: 'server_error' }, 500)
+      apagados += (linhas ?? []).length
+    }
+    return json({ ok: true, apagados })
   }
 
   /** Trazer de volta o que foi para o lixo. */
   if (body.action === 'restaurar') {
     if (!ids.length) return json({ ok: true })
-    const { data: linhas, error } = await sb
-      .from('event_media')
-      .update({ deleted_at: null })
-      .eq('event_id', evento.id)
-      .in('id', ids)
-      .select('id')
-    if (error) return json({ error: 'server_error' }, 500)
-    return json({ ok: true, restaurados: (linhas ?? []).length })
+    let restaurados = 0
+    for (const grupo of grupos(ids)) {
+      const { data: linhas, error } = await sb
+        .from('event_media')
+        .update({ deleted_at: null })
+        .eq('event_id', evento.id)
+        .in('id', grupo)
+        .select('id')
+      if (error) return json({ error: 'server_error' }, 500)
+      restaurados += (linhas ?? []).length
+    }
+    return json({ ok: true, restaurados })
   }
 
   /*
@@ -230,31 +242,39 @@ Deno.serve(async (req) => {
   */
   if (body.action === 'purgar') {
     if (!ids.length) return json({ ok: true })
-    const { data: linhas } = await sb
-      .from('event_media')
-      .select('id, storage_key, thumb_key')
-      .eq('event_id', evento.id)
-      .in('id', ids)
-      .not('deleted_at', 'is', null)
+    let purgados = 0
+    for (const grupo of grupos(ids)) {
+      const { data: linhas, error: erroLer } = await sb
+        .from('event_media')
+        .select('id, storage_key, thumb_key')
+        .eq('event_id', evento.id)
+        .in('id', grupo)
+        .not('deleted_at', 'is', null)
+      if (erroLer) return json({ error: 'server_error' }, 500)
+      if (!linhas?.length) continue
 
-    if (!linhas?.length) return json({ ok: true, purgados: 0 })
+      /*
+        Primeiro o ficheiro, depois a linha. Se o R2 falhar, fica uma linha a
+        apontar para um ficheiro que ainda existe, e a próxima tentativa apaga os
+        dois. Pela ordem contrária ficava um ficheiro pago para sempre sem
+        ninguém saber que ele lá está.
+      */
+      const chaves = linhas.flatMap((l) =>
+        [l.storage_key as string, ...(l.thumb_key ? [l.thumb_key as string] : [])],
+      )
+      // Quem não saiu do R2 fica na base de dados, para se poder tentar outra vez.
+      const falhadas = new Set(await deleteObjects(chaves))
+      const idas = linhas.filter((l) =>
+        !falhadas.has(l.storage_key as string) && !falhadas.has(l.thumb_key as string))
+      if (!idas.length) continue
 
-    /*
-      Primeiro o ficheiro, depois a linha. Se o R2 falhar, fica uma linha a
-      apontar para um ficheiro que ainda existe, e a próxima tentativa apaga os
-      dois. Pela ordem contrária ficava um ficheiro pago para sempre sem
-      ninguém saber que ele lá está.
-    */
-    const chaves = linhas.flatMap((l) =>
-      [l.storage_key as string, ...(l.thumb_key ? [l.thumb_key as string] : [])],
-    )
-    if (chaves.length) await deleteObjects(chaves)
-
-    const { error } = await sb
-      .from('event_media').delete().eq('event_id', evento.id)
-      .in('id', linhas.map((l) => l.id))
-    if (error) return json({ error: 'server_error' }, 500)
-    return json({ ok: true, purgados: linhas.length })
+      const { error } = await sb
+        .from('event_media').delete().eq('event_id', evento.id)
+        .in('id', idas.map((l) => l.id))
+      if (error) return json({ error: 'server_error' }, 500)
+      purgados += idas.length
+    }
+    return json({ ok: true, purgados })
   }
 
   /*

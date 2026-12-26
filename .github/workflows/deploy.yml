@@ -69,6 +69,17 @@ jobs:
           command -v psql >/dev/null || sudo apt-get install -y --no-install-recommends postgresql-client
           scripts/testar-sql.sh
 
+      - name: Testes de unidades
+        run: npm run test:unidades
+
+      # O site percorrido num browser, contra um servidor a fingir. Apanha o que os
+      # tipos não vêem: uma janela por trás de outra, uma página que transborda num
+      # telemóvel estreito, um link de galeria que já não abre.
+      - name: Testes do site
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:site
+
   # ───────────────────────────────────────────────────────────────────────────
   # Segredos no repositório
   # ───────────────────────────────────────────────────────────────────────────

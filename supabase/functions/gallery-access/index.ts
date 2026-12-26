@@ -16,6 +16,7 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { cors, json, presign, presignDownload } from '../_shared/r2.ts'
 import { signAccessToken } from '../_shared/token.ts'
+import { todasAsLinhas } from '../_shared/linhas.ts'
 
 const SIGNED_URL_TTL = 60 * 60 * 2 // 2 horas
 
@@ -78,11 +79,15 @@ Deno.serve(async (req) => {
     return json({ error: 'invalid_credentials' }, 401)
   }
 
-  const { data: photos, error: photosError } = await admin
+  // Às mil de cada vez: é o máximo que a API devolve, e sem isto a galeria de um
+  // casamento grande acabava na milésima fotografia sem dizer nada.
+  const { data: photos, error: photosError } = await todasAsLinhas((de, ate) => admin
     .from('photos')
     .select('id, storage_path, thumb_path, preview_path, preview_type, preview_bytes, file_name, content_type, width, height, size_bytes, sort_order')
     .eq('gallery_id', gallery.id)
     .order('sort_order', { ascending: true })
+    .order('id', { ascending: true })
+    .range(de, ate))
   if (photosError) {
     console.error('photos', photosError)
     return json({ error: 'server_error' }, 500)
@@ -127,10 +132,12 @@ Deno.serve(async (req) => {
 
   // Fotografias que o cliente já marcou. Sem isto os corações apareciam todos
   // vazios a cada visita e a escolha parecia perdida.
-  const { data: favoritas } = await admin
+  const { data: favoritas } = await todasAsLinhas((de, ate) => admin
     .from('gallery_favorites')
     .select('photo_id')
     .eq('gallery_id', gallery.id)
+    .order('photo_id', { ascending: true })
+    .range(de, ate))
 
   // A abertura da galeria fica registada. Se falhar, não é motivo para negar
   // o acesso a quem acertou na password.
@@ -171,7 +178,7 @@ Deno.serve(async (req) => {
       // Quando a galeria fecha. Null = sem prazo.
       expiresAt: gallery.expires_at ?? null,
     },
-    favorites: (favoritas ?? []).map((f) => f.photo_id as string),
+    favorites: favoritas.map((f) => f.photo_id as string),
     expiresIn: SIGNED_URL_TTL,
     // Comprovativo para o cliente poder registar downloads. Sozinho não abre
     // ficheiro nenhum.

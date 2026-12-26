@@ -145,7 +145,7 @@ const jaObtidos = new Map<string, Uint8Array>()
 export interface ZipProgress {
   done: number
   total: number
-  phase: 'a descarregar' | 'a compactar'
+  phase: 'descarregar' | 'compactar'
 }
 
 /**
@@ -157,14 +157,6 @@ export interface ZipProgress {
  * por partes.
  */
 export const ZIP_WARN_BYTES = 1_500_000_000
-
-/*
-  A versão reduzida continua implementada, mas hoje nada a pede: o seletor de
-  tamanho saiu da galeria e descarrega-se sempre o original. Fica porque
-  voltar a oferecê-la é acrescentar um botão que passe `web: true`, e não
-  reescrever isto.
-*/
-/** Lado maior da versão "web". Chega para publicar em qualquer lado. */
 
 export async function downloadAll(
   photos: SignedPhoto[],
@@ -196,21 +188,23 @@ export async function downloadAll(
 
     // Nomes repetidos dentro do ZIP silenciariam ficheiros: desambigua.
     let name = photo.fileName
-    if (used.has(name)) {
+    // Sem distinguir maiúsculas, como o Windows e o macOS: lá, IMG.JPG e
+    // IMG.jpg são o mesmo ficheiro e um apagava o outro ao extrair.
+    if (used.has(name.toLowerCase())) {
       const dot = name.lastIndexOf('.')
       const stem = dot > 0 ? name.slice(0, dot) : name
       const ext = dot > 0 ? name.slice(dot) : ''
       let n = 2
-      while (used.has(`${stem}-${n}${ext}`)) n++
+      while (used.has(`${stem}-${n}${ext}`.toLowerCase())) n++
       name = `${stem}-${n}${ext}`
     }
-    used.add(name)
+    used.add(name.toLowerCase())
     files[name] = conteudo
 
-    onProgress({ done: ++done, total: photos.length, phase: 'a descarregar' })
+    onProgress({ done: ++done, total: photos.length, phase: 'descarregar' })
   }
 
-  onProgress({ done: photos.length, total: photos.length, phase: 'a compactar' })
+  onProgress({ done: photos.length, total: photos.length, phase: 'compactar' })
 
   const blob = await new Promise<Blob>((resolve, reject) => {
     // level 0: as fotografias já são JPEG/WebP comprimidos. Tentar comprimir

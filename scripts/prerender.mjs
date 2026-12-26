@@ -38,6 +38,8 @@ const BASE = JSON.parse(
 ).base
 const PORTA = 4183
 
+// A porta das galerias está cá, com `noindex`: está no menu do site, e sem HTML
+// próprio o GitHub Pages respondia 404 e só depois a página saltava para o sítio.
 // Só páginas públicas. As galerias são privadas, o painel não deve ser
 // indexado, e a página de obrigado só faz sentido depois de enviar.
 const ROTAS = [
@@ -54,6 +56,7 @@ const ROTAS = [
   '/historias',
   '/contacto',
   '/privacidade',
+  '/galeria',
   '/en',
   '/en/about',
   '/en/services',
@@ -65,6 +68,7 @@ const ROTAS = [
   '/en/stories',
   '/en/contact',
   '/en/privacy',
+  '/en/gallery',
 ]
 
 const MIME = {
